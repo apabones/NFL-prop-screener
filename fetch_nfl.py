@@ -224,15 +224,31 @@ def load_game_lines():
                     mk = m.get("key")
                     outs = [o for o in m.get("outcomes", []) if o.get("point") is not None]
                     if mk == "spreads":
-                        hm = [o for o in outs if o.get("name") == g.get("home_team")]
-                        if hm:
-                            best = min(hm, key=lambda o: abs(float(o.get("price") or -110) + 110))
-                            sp = -float(best["point"])  # match nflverse: positive means home favored
+                        hm = [o for o in outs if o.get("name") == g.get("home_team") and o.get("point") is not None]
+                        aw = {round(-float(o["point"]), 2): o for o in outs if o.get("name") == g.get("away_team") and o.get("point") is not None}
+                        paired_sp = []
+                        for h in hm:
+                            hpt = float(h["point"])
+                            a = aw.get(round(hpt, 2))
+                            hp, ap = float(h.get("price") or 0), float(a.get("price") or 0) if a else -110
+                            if -160 <= hp <= 130 and -160 <= ap <= 130:
+                                paired_sp.append((abs(hp + 110) + abs(ap + 110), -hpt))
+                        if paired_sp:
+                            sp = min(paired_sp)[1]  # match nflverse: positive means home favored
                     elif mk == "totals":
-                        ov = [o for o in outs if o.get("name") == "Over"]
-                        if ov:
-                            best = min(ov, key=lambda o: abs(float(o.get("price") or -110) + 110))
-                            tot = float(best["point"])
+                        # Only keep two-sided Over/Under markets where both sides are near standard vig (excludes alt totals like Over 73 at +1100)
+                        overs = {o.get("point"): o for o in outs if o.get("name") == "Over" and o.get("point") is not None}
+                        unders = {o.get("point"): o for o in outs if o.get("name") == "Under" and o.get("point") is not None}
+                        paired = []
+                        for pt, ov in overs.items():
+                            un = unders.get(pt)
+                            if not un:
+                                continue
+                            op, up = float(ov.get("price") or 0), float(un.get("price") or 0)
+                            if -160 <= op <= 130 and -160 <= up <= 130:
+                                paired.append((abs(op + 110) + abs(up + 110), float(pt)))
+                        if paired:
+                            tot = min(paired)[1]
                 by_book[b.get("key")] = (sp, tot)
             sp, tot = None, None
             for bk in ("draftkings", "fanduel", "novig"):
