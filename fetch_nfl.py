@@ -181,9 +181,73 @@ SKILL = {"QB", "RB", "FB", "WR", "TE"}
 OLINE = {"C", "G", "T", "OT", "OG", "OL", "LT", "RT", "LG", "RG"}
 
 
+def line_num(x):
+    if x is None:
+        return None
+    s = str(x).strip()
+    if not s or s.upper() == "NA":
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
 def get_json(url):
     with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as r:
         return json.loads(r.read())
+
+
+def load_game_lines():
+    """Live full-game spreads and totals from PropLine (DraftKings, FanDuel, Novig). Returns {(away, home): (spread, total)}."""
+    key = os.environ.get("PROPLINE_KEY")
+    if not key:
+        return {}, "nflverse"
+    try:
+        from propline import PropLine
+        odds = PropLine(key).get_odds("football_nfl", markets=["spreads", "totals"], bookmakers=["draftkings", "fanduel", "novig"])
+        games = odds.get("data", odds) if isinstance(odds, dict) else odds
+        out = {}
+        for g in (games if isinstance(games, list) else [games]):
+            if not isinstance(g, dict):
+                continue
+            away = TEAM_ABBR.get(g.get("away_team", ""))
+            home = TEAM_ABBR.get(g.get("home_team", ""))
+            if not away or not home:
+                continue
+            by_book = {}
+            for b in g.get("bookmakers", []):
+                sp, tot = None, None
+                for m in b.get("markets", []):
+                    if m.get("team") is not None:
+                        continue  # skip team totals
+                    mk = m.get("key")
+                    outs = [o for o in m.get("outcomes", []) if o.get("point") is not None]
+                    if mk == "spreads":
+                        hm = [o for o in outs if o.get("name") == g.get("home_team")]
+                        if hm:
+                            best = min(hm, key=lambda o: abs(float(o.get("price") or -110) + 110))
+                            sp = -float(best["point"])  # match nflverse: positive means home favored
+                    elif mk == "totals":
+                        ov = [o for o in outs if o.get("name") == "Over"]
+                        if ov:
+                            best = min(ov, key=lambda o: abs(float(o.get("price") or -110) + 110))
+                            tot = float(best["point"])
+                by_book[b.get("key")] = (sp, tot)
+            sp, tot = None, None
+            for bk in ("draftkings", "fanduel", "novig"):
+                if bk in by_book:
+                    if sp is None:
+                        sp = by_book[bk][0]
+                    if tot is None:
+                        tot = by_book[bk][1]
+            if sp is not None or tot is not None:
+                out[(away, home)] = (sp, tot)
+        if out:
+            return out, "PropLine"
+    except Exception as e:
+        print(f"PropLine game lines failed, using nflverse schedule: {e}")
+    return {}, "nflverse"
 
 
 def red_zone(drives):
@@ -274,11 +338,12 @@ def weather(stadium, gameday, gametime):
 
 
 def build_games(drives, rows):
-    """Upcoming games for the next 7 days: injuries, weather, and red zone for both sides."""
+    """Upcoming games for the next 7 days: spread, total, injuries, weather, and red zone for both sides."""
     today = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=8)).date()
     sched = [g for g in download(SCHEDULE_URL) if g.get("season") == str(SEASON) and g.get("gameday")
              and today <= dt.date.fromisoformat(g["gameday"]) <= today + dt.timedelta(days=7)]
     rz = red_zone(drives)
+    live_lines, line_src = load_game_lines()
     # who matters: recent snap share and volume from the screener's own rows
     recent = defaultdict(list)
     for r in rows:
@@ -290,7 +355,7 @@ def build_games(drives, rows):
         sp = [r["snap_pct"] for r in rs if r["snap_pct"] != ""]
         return {"snap": round(sum(sp) / len(sp)) if sp else None, "tgt": round(sum(r["targets"] for r in rs) / len(rs), 1),
                 "car": round(sum(r["carries"] for r in rs) / len(rs), 1), "att": round(sum(r["attempts"] for r in rs) / len(rs), 1)}
-    status = {}
+    status = {"lines": f"ok ({line_src})"}
     try:
         inj, src = load_injuries()
         status["injuries"] = f"ok ({src})"
@@ -324,15 +389,17 @@ def build_games(drives, rows):
                                 long=bool(re.search(r"reserve|pup|suspend", st, re.I))))
             lst.sort(key=lambda x: (x["group"] != "skill", x["long"], not x["key"], 0 if "out" in x["status"].lower() else 1))
             teams[t] = {"injuries": lst, "rz": rz.get(t)}
+        lp = live_lines.get((g["away_team"], g["home_team"]), (None, None))
+        spread = lp[0] if lp[0] is not None else line_num(g.get("spread_line"))
+        total = lp[1] if lp[1] is not None else line_num(g.get("total_line"))
         out.append({"id": g["game_id"], "week": int(g["week"]), "day": g["gameday"], "time": g.get("gametime", ""), "weekday": g.get("weekday", ""),
                     "away": g["away_team"], "home": g["home_team"], "stadium": g.get("stadium", ""), "venue": venue,
-                    "spread": num(g.get("spread_line")) if g.get("spread_line") else None,
-                    "total": num(g.get("total_line")) if g.get("total_line") else None, "weather": wx, "teams": teams})
+                    "spread": spread, "total": total, "weather": wx, "teams": teams})
     status["weather"] = "ok" if not wx_fail else f"{wx_fail} forecasts failed"
     os.makedirs(OUT_DIR, exist_ok=True)
     with open(os.path.join(OUT_DIR, "games.json"), "w") as f:
         json.dump({"updated": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "status": status, "games": out}, f, separators=(",", ":"))
-    print(f"Games tab: {len(out)} games, injuries {status['injuries']}, weather {status['weather']}")
+    print(f"Games tab: {len(out)} games, lines {status['lines']}, injuries {status['injuries']}, weather {status['weather']}")
 
 
 def main():

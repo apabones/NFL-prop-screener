@@ -55,6 +55,9 @@ header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var
 .setup input{width:100%;font:500 14px Barlow,sans-serif;padding:8px;border-radius:8px;border:1px solid var(--rule);background:transparent;color:inherit;margin:6px 0}
 .gm .top{display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap}
 .gm .when{font-size:12.5px;color:var(--muted)}
+.gline{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin-top:6px;font-size:13.5px}
+.gline .pill{font:700 13.5px Barlow,sans-serif;padding:2px 8px;border-radius:6px;background:var(--chip);color:var(--ink)}
+.gline .imp{color:var(--muted);font-size:13px}
 .wx{font-size:13.5px;margin-top:6px}
 .wx b.bad{color:var(--down)}
 .tm{margin-top:8px}
@@ -523,9 +526,23 @@ function renderGames(){
   const term = $("search").value.trim().toUpperCase();
   let gs = GAMES.games.filter(g => (!teams.size || teams.has(g.away) || teams.has(g.home)) && (!term || (g.away + " " + g.home).includes(term)));
   const st = GAMES.status || {};
-  $("summary").textContent = `${gs.length} games in the next week · injuries ${st.injuries || "?"} · weather ${st.weather || "?"} · updated ${new Date(GAMES.updated).toLocaleString()}`;
+  $("summary").textContent = `${gs.length} games in the next week · lines ${st.lines || "?"} · injuries ${st.injuries || "?"} · weather ${st.weather || "?"} · updated ${new Date(GAMES.updated).toLocaleString()}`;
   const fmtTime = g => { const d = new Date(g.day + "T12:00:00"); return `${d.toLocaleDateString(undefined, {weekday: "short", month: "short", day: "numeric"})}${g.time ? " · " + (() => { const [h, m] = g.time.split(":").map(Number); return ((h + 11) % 12 + 1) + ":" + String(m).padStart(2, "0") + (h >= 12 ? " PM" : " AM"); })() + " ET" : ""}`; };
-  const line = g => g.spread == null ? "" : g.spread > 0 ? `${g.home} -${g.spread}` : g.spread < 0 ? `${g.away} -${-g.spread}` : "Pick'em";
+  const lineBar = g => {
+    const hasSp = g.spread !== null && g.spread !== undefined && !Number.isNaN(Number(g.spread));
+    const hasTot = g.total !== null && g.total !== undefined && !Number.isNaN(Number(g.total));
+    if(!hasSp && !hasTot) return `<div class="gline"><span class="imp">Spread & O/U not posted yet</span></div>`;
+    const sp = Number(g.spread), tot = Number(g.total);
+    const spTxt = !hasSp ? "" : sp > 0 ? `${g.home} -${fmt(sp)}` : sp < 0 ? `${g.away} -${fmt(-sp)}` : "Pick'em";
+    const totTxt = !hasTot ? "" : `O/U ${fmt(tot)}`;
+    let impTxt = "";
+    if(hasSp && hasTot){
+      const awayImp = Math.round((tot / 2 - sp / 2) * 2) / 2;
+      const homeImp = Math.round((tot / 2 + sp / 2) * 2) / 2;
+      impTxt = `<span class="imp">Implied: ${g.away} ${fmt(awayImp)} · ${g.home} ${fmt(homeImp)}</span>`;
+    }
+    return `<div class="gline">${spTxt ? `<span class="pill">${spTxt}</span>` : ""}${totTxt ? `<span class="pill">${totTxt}</span>` : ""}${impTxt}</div>`;
+  };
   const wxLine = g => {
     if(g.venue === "dome") return `<div class="wx">🏟️ Indoors</div>`;
     if(g.venue === "retractable roof") return `<div class="wx">🏟️ Retractable roof, usually closed in bad weather</div>`;
@@ -551,8 +568,8 @@ function renderGames(){
       <span>TD rate</span><span>${cell(a.off_td, a.off_td_rank, pct)} vs ${cell(h.def_td, h.def_td_rank, pct)}</span><span>${cell(h.off_td, h.off_td_rank, pct)} vs ${cell(a.def_td, a.def_td_rank, pct)}</span>
       <span>RZ TDs / game</span><span>${cell(a.off_tds, a.off_tds_rank, x => x)} vs ${cell(h.def_tds, h.def_tds_rank, x => x)}</span><span>${cell(h.off_tds, h.off_tds_rank, x => x)} vs ${cell(a.def_tds, a.def_tds_rank, x => x)}</span></div>
       <div style="font-size:11.5px;color:var(--muted);margin-top:2px">Ranks 1 to 32: offense ranks reward more, defense ranks reward fewer allowed.</div>`; };
-  $("list").innerHTML = gs.map(g => `<div class="row gm"><div class="top"><span class="name">${g.away} at ${g.home}</span><span class="when">${fmtTime(g)}${line(g) ? " · " + line(g) : ""}${g.total ? " · O/U " + g.total : ""}</span></div>
-      ${wxLine(g)}${injBlock(g.away, g.teams[g.away].injuries)}${injBlock(g.home, g.teams[g.home].injuries)}${rzRows(g)}</div>`).join("") ||
+  $("list").innerHTML = gs.map(g => `<div class="row gm"><div class="top"><span class="name">${g.away} at ${g.home}</span><span class="when">${fmtTime(g)}</span></div>
+      ${lineBar(g)}${wxLine(g)}${injBlock(g.away, g.teams[g.away].injuries)}${injBlock(g.home, g.teams[g.home].injuries)}${rzRows(g)}</div>`).join("") ||
     `<div class="empty"><h2>No games</h2><p>Nothing scheduled in the next week${term ? " for that team" : ""}.</p></div>`;
 }
 
